@@ -32,7 +32,7 @@ pub struct PgoBench {
 }
 
 impl PgoBench {
-    /// World-to-camera keyframes 0.15 m apart on a 4 m circle centred 6 m from the origin, with
+    /// World-to-camera keyframes 0.15 m apart on a 4 m circle centred at (6, 2, 1.5) m, with
     /// odometry drift in yaw and translation, and `loops` edges at the truth to the lap before.
     /// Edge information is [`PgoConfig`]'s scalar weights: 1 on odometry, `loop_edge_weight` on
     /// loops.
@@ -113,7 +113,8 @@ pub(crate) fn lap_truth(count: usize) -> Vec<Pose3d> {
         .collect()
 }
 
-/// `truth` turned about world +Z by 0.2 mrad and shifted by about 1.2 mm per keyframe.
+/// `truth` turned about the world-vertical axis through its first camera centre by 0.2 mrad and
+/// shifted by about 1.2 mm per keyframe.
 fn drifted(truth: &[Pose3d]) -> Vec<Pose3d> {
     let Some(start) = truth.first().map(Pose3d::camera_centre) else {
         return Vec::new();

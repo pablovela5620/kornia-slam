@@ -112,7 +112,7 @@ fn replay(dump: &Dump, hooks: &mut SparsePgoTestHooks) -> SparsePgoResult {
 fn print_trials(name: &str, hooks: &SparsePgoTestHooks) {
     for (index, trial) in hooks.iterations.iter().enumerate() {
         println!(
-            "{name} trial {index:2} {} damping {:.0e} cost {:.9e} -> {:.9e} rounding {:.2e}",
+            "{name} trial {index:2} {} damping {:.0e} cost {:.9e} -> {:.9e} rounding band {:.2e}",
             if trial.accepted {
                 "accepted"
             } else {
@@ -121,7 +121,7 @@ fn print_trials(name: &str, hooks: &SparsePgoTestHooks) {
             trial.damping,
             trial.cost_before,
             trial.cost,
-            trial.rounding,
+            trial.rounding_band,
         );
     }
 }
@@ -150,6 +150,7 @@ fn dump_and_replay<const DOF: usize>(
     let solved = solved.unwrap();
     let replayed = replay(&dump, &mut SparsePgoTestHooks::default());
 
+    assert!(solved.iterations > 0);
     assert_eq!(dump.result, Some((solved.iterations, solved.converged)));
     assert_eq!(replayed.iterations, solved.iterations);
     assert_eq!(pose_bits(&replayed.poses), pose_bits(&solved.poses));
@@ -158,7 +159,8 @@ fn dump_and_replay<const DOF: usize>(
 #[test]
 fn a_dump_replays_its_solve_bit_for_bit() {
     let dir = std::env::temp_dir().join(format!("kornia-pgo-dump-test-{}", std::process::id()));
-    let bench = lap_graph(60, 1, Information::Drift);
+    // Just over one lap, so the graph has a loop to close.
+    let bench = lap_graph(240, 1, Information::Drift);
     dump_and_replay(&dir, &bench, &Se3Manifold);
     let gravity = GravityManifold::new(Vec3F64::new(0.0, 0.0, 1.0)).unwrap();
     dump_and_replay(&dir, &bench, &gravity);

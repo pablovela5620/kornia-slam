@@ -7,7 +7,7 @@
 //! params <max_iterations> <cost_tolerance> <gradient_tolerance> <initial_lambda>
 //! fixed <index>...
 //! pose <world-to-camera rotation, 9 column-major> <translation, 3>
-//! edge <a> <b> <t_ab_meas: qw qx qy qz tx ty tz> <sqrt_information, 36 row-major> <cauchy|none>
+//! edge <a> <b> <t_ab_meas: qx qy qz qw tx ty tz> <sqrt_information, 36 row-major> <cauchy|none>
 //! result <iterations> <converged> | error <message>
 //! ```
 
