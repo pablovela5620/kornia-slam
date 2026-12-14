@@ -119,9 +119,7 @@ impl sealed::EdgeTerm for PgoEdge {
             pose_a: self.pose_a,
             pose_b: self.pose_b,
             t_ab_meas: self.t_ab_meas,
-            sqrt_information: std::array::from_fn(|row| {
-                std::array::from_fn(|col| if row == col { self.weight } else { 0.0 })
-            }),
+            sqrt_information: scaled_identity(self.weight),
             cauchy_scale: None,
         }
     }
@@ -195,7 +193,7 @@ impl sealed::EdgeTerm for InformationEdge {
         finite_cost(*cost)
     }
 
-    // Cauchy's `rho' <= 1`, so the squared norm's estimate also covers a robust term.
+    // A Cauchy term changes by about `rho'(s)` times the change of `s = |r|^2`.
     fn cost_rounding(
         &self,
         residual: &[f32; RESIDUAL_DIM],
@@ -206,12 +204,20 @@ impl sealed::EdgeTerm for InformationEdge {
                 .map(|col| f64::from(self.sqrt_information[row][col].abs()) * raw_rounding[col])
                 .sum()
         });
-        squared_norm_rounding(residual, &whitened_rounding)
+        let rounding = squared_norm_rounding(residual, &whitened_rounding);
+        self.cauchy_scale.map_or(rounding, |scale| {
+            rounding * CauchyKernel.weight(squared_norm(residual), cauchy_c_sq(scale))
+        })
     }
 
     fn information_edge(&self) -> InformationEdge {
         *self
     }
+}
+
+/// `scale * I`, a square-root information of equal weights.
+pub(crate) fn scaled_identity(scale: f32) -> [[f32; RESIDUAL_DIM]; RESIDUAL_DIM] {
+    std::array::from_fn(|row| std::array::from_fn(|col| if row == col { scale } else { 0.0 }))
 }
 
 /// `|r|^2` in f64, where each f32 square is exact.

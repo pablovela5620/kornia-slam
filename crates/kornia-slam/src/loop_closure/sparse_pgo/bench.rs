@@ -5,6 +5,7 @@ use kornia_3d::pgo::PgoParams;
 use kornia_3d::pose::Pose3d;
 use kornia_algebra::{SE3F32, SO3F64, Vec3F64};
 
+use super::edge::scaled_identity;
 use super::{
     GravityManifold, InformationEdge, Se3Manifold, SparsePgoError, pose_to_se3,
     sparse_pose_graph_optimize,
@@ -44,9 +45,7 @@ impl PgoBench {
             pose_a,
             pose_b,
             t_ab_meas,
-            sqrt_information: std::array::from_fn(|row| {
-                std::array::from_fn(|col| if row == col { weight } else { 0.0 })
-            }),
+            sqrt_information: scaled_identity(weight),
             cauchy_scale: None,
         };
         let mut edges = (0..keyframes.saturating_sub(1))

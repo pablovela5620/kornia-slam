@@ -434,37 +434,39 @@ fn sparse_pose_graph_optimize_impl<const DOF: usize, E: PoseGraphEdge>(
                 &current_cost,
             )?;
             iterations += 1;
-            let next_damping = match outcome {
-                TrialOutcome::Accepted { .. } => decreased_damping(damping),
-                _ => increased_damping(damping),
+            // A change the cost cannot resolve says nothing about the optimum, in either
+            // direction: after a rejection, more damping would only shrink the step to the
+            // step-size tolerance, a trial at a time.
+            let accepted = matches!(outcome, TrialOutcome::Accepted { .. });
+            let trial_cost = match &outcome {
+                TrialOutcome::Accepted { cost, .. } | TrialOutcome::CostRejected { cost } => {
+                    Some(*cost)
+                }
+                TrialOutcome::NumericalFailure => None,
+            };
+            let converged = trial_cost.is_some_and(|cost| match accepted {
+                true => cost.indistinguishable_from(&current_cost, params.cost_tolerance),
+                false => cost.within_rounding_of(&current_cost),
+            });
+            damping = match (accepted, converged) {
+                (true, _) => decreased_damping(damping),
+                (false, true) => damping,
+                (false, false) => increased_damping(damping),
             };
             #[cfg(test)]
             test_hooks.iterations.push(SparsePgoTestIteration {
-                damping: next_damping,
-                accepted: matches!(outcome, TrialOutcome::Accepted { .. }),
+                damping,
+                accepted,
                 numerical_failure: matches!(outcome, TrialOutcome::NumericalFailure),
                 cost_before: current_cost.value,
-                cost: match &outcome {
-                    TrialOutcome::Accepted { cost, .. } | TrialOutcome::CostRejected { cost } => {
-                        cost.value
-                    }
-                    TrialOutcome::NumericalFailure => f64::NAN,
-                },
-                rounding_band: match &outcome {
-                    TrialOutcome::Accepted { cost, .. } | TrialOutcome::CostRejected { cost } => {
-                        cost.rounding + current_cost.rounding
-                    }
-                    TrialOutcome::NumericalFailure => f64::NAN,
-                },
+                cost: trial_cost.map_or(f64::NAN, |cost| cost.value),
+                rounding_band: trial_cost
+                    .map_or(f64::NAN, |cost| cost.rounding + current_cost.rounding),
             });
             match outcome {
                 TrialOutcome::Accepted { poses, cost } => {
-                    // A decrease the cost cannot resolve is no evidence of progress either.
-                    let converged =
-                        cost.indistinguishable_from(&current_cost, params.cost_tolerance);
                     accepted_poses = poses;
                     current_cost = cost;
-                    damping = next_damping;
                     if converged {
                         return Ok(SparsePgoResult {
                             poses: accepted_poses,
@@ -474,11 +476,7 @@ fn sparse_pose_graph_optimize_impl<const DOF: usize, E: PoseGraphEdge>(
                     }
                     break;
                 }
-                // A rise the cost cannot resolve means the solve sits at its optimum: more damping
-                // would only shrink the step to the step-size tolerance, a trial at a time.
-                TrialOutcome::CostRejected { cost }
-                    if cost.indistinguishable_from(&current_cost, params.cost_tolerance) =>
-                {
+                TrialOutcome::CostRejected { .. } if converged => {
                     return Ok(SparsePgoResult {
                         poses: accepted_poses,
                         iterations,
@@ -486,7 +484,6 @@ fn sparse_pose_graph_optimize_impl<const DOF: usize, E: PoseGraphEdge>(
                     });
                 }
                 TrialOutcome::CostRejected { .. } | TrialOutcome::NumericalFailure => {
-                    damping = next_damping;
                     if damping > LAMBDA_MAX || iterations >= params.max_iterations {
                         return Ok(SparsePgoResult {
                             poses: accepted_poses,
@@ -515,9 +512,13 @@ impl GraphCost {
     /// Whether `self` differs from `other` by at most `relative_tolerance` of `other`, or by no
     /// more than the two costs' rounding.
     fn indistinguishable_from(&self, other: &GraphCost, relative_tolerance: f32) -> bool {
-        let change = (self.value - other.value).abs();
-        change <= f64::from(relative_tolerance) * other.value
-            || change <= self.rounding + other.rounding
+        (self.value - other.value).abs() <= f64::from(relative_tolerance) * other.value
+            || self.within_rounding_of(other)
+    }
+
+    /// Whether `self` differs from `other` by no more than the two costs' rounding.
+    fn within_rounding_of(&self, other: &GraphCost) -> bool {
+        (self.value - other.value).abs() <= self.rounding + other.rounding
     }
 }
 
@@ -2030,6 +2031,11 @@ mod information_tests {
             "least squares should bend to the false edge: {plain} m"
         );
         assert!(robust < 0.05, "Cauchy left {robust} m of distortion");
+        // The robust optimum of this graph lies 16.6 mm from the truth.
+        assert!(
+            (robust - 0.0166).abs() < 1e-3,
+            "Cauchy solve ended at {robust} m"
+        );
     }
 
     fn ulps(a: f32, b: f32) -> i64 {

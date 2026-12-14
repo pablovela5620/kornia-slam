@@ -7,10 +7,10 @@ use thiserror::Error;
 pub struct PgoConfig {
     pub loop_edge_weight: f32,
     pub max_iterations: usize,
-    /// The solve ends as converged once a trial changes the cost by less than this fraction of
-    /// it, whether the step is accepted or rejected. A change within the f32 residuals' rounding
-    /// also ends it; that floor depends on the graph (how far the poses sit from the origin, and
-    /// the edge information).
+    /// The solve ends as converged once an accepted trial lowers the cost by less than this
+    /// fraction of it. A trial whose cost change lies within the f32 residuals' rounding also ends
+    /// it, accepted or rejected; that floor depends on the graph (how far the poses sit from the
+    /// origin, and the edge information).
     pub cost_tolerance: f32,
     pub gradient_tolerance: f32,
     pub initial_lambda: f32,

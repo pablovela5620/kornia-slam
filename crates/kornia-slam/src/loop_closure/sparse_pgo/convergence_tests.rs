@@ -337,11 +337,27 @@ fn a_rejected_trial_outside_the_rounding_raises_the_damping() {
         ..SparsePgoTestHooks::default()
     };
 
+    // A relative tolerance far above the rise does not end the solve either: only the rounding
+    // band does.
+    let coarse = PgoParams {
+        cost_tolerance: 1e30,
+        ..default_params()
+    };
+    let mut coarse_hooks = SparsePgoTestHooks {
+        forced_step: hooks.forced_step.clone(),
+        ..SparsePgoTestHooks::default()
+    };
+
     let result = solve(&bench, &Se3Manifold, &default_params(), &mut hooks);
     solve(&bench, &Se3Manifold, &default_params(), &mut huge_hooks);
+    solve(&bench, &Se3Manifold, &coarse, &mut coarse_hooks);
 
     let params = default_params();
-    for trials in [&hooks.iterations, &huge_hooks.iterations] {
+    for trials in [
+        &hooks.iterations,
+        &huge_hooks.iterations,
+        &coarse_hooks.iterations,
+    ] {
         let first = &trials[0];
         assert!(!first.accepted && !first.numerical_failure);
         assert!(first.cost - first.cost_before > first.rounding_band);
