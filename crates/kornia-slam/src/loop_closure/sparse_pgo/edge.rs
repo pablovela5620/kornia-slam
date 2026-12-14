@@ -38,11 +38,21 @@ pub(crate) mod sealed {
         ) -> Result<[f32; RESIDUAL_DIM], SparsePgoError>;
         /// The IRLS weight at `residual`, `None` for plain least squares.
         fn robust_weight(&self, residual: &[f32; RESIDUAL_DIM]) -> Option<f32>;
+        /// Adds this edge's cost term at `residual` to `cost`, in f64.
         fn accumulate_cost(
             &self,
             residual: &[f32; RESIDUAL_DIM],
-            cost: &mut f32,
+            cost: &mut f64,
         ) -> Result<(), SparsePgoError>;
+        /// First-order bound on the cost term's rounding when the unwhitened residual rounds by
+        /// up to `raw_rounding` per component.
+        fn cost_rounding(
+            &self,
+            residual: &[f32; RESIDUAL_DIM],
+            raw_rounding: &[f64; RESIDUAL_DIM],
+        ) -> f64;
+        /// The same term as an [`InformationEdge`](super::InformationEdge).
+        fn information_edge(&self) -> super::InformationEdge;
     }
 }
 
@@ -89,17 +99,31 @@ impl sealed::EdgeTerm for PgoEdge {
     fn accumulate_cost(
         &self,
         residual: &[f32; RESIDUAL_DIM],
-        cost: &mut f32,
+        cost: &mut f64,
     ) -> Result<(), SparsePgoError> {
-        for value in residual {
-            *cost += value * value;
-            if !cost.is_finite() {
-                return Err(SparsePgoError::InvalidInput(
-                    "pose-graph cost must be finite".into(),
-                ));
-            }
+        *cost += squared_norm(residual);
+        finite_cost(*cost)
+    }
+
+    fn cost_rounding(
+        &self,
+        residual: &[f32; RESIDUAL_DIM],
+        raw_rounding: &[f64; RESIDUAL_DIM],
+    ) -> f64 {
+        let weight = f64::from(self.weight.abs());
+        squared_norm_rounding(residual, &raw_rounding.map(|value| weight * value))
+    }
+
+    fn information_edge(&self) -> InformationEdge {
+        InformationEdge {
+            pose_a: self.pose_a,
+            pose_b: self.pose_b,
+            t_ab_meas: self.t_ab_meas,
+            sqrt_information: std::array::from_fn(|row| {
+                std::array::from_fn(|col| if row == col { self.weight } else { 0.0 })
+            }),
+            cauchy_scale: None,
         }
-        Ok(())
     }
 }
 
@@ -161,28 +185,59 @@ impl sealed::EdgeTerm for InformationEdge {
     fn accumulate_cost(
         &self,
         residual: &[f32; RESIDUAL_DIM],
-        cost: &mut f32,
+        cost: &mut f64,
     ) -> Result<(), SparsePgoError> {
-        match self.cauchy_scale {
-            // Per component, as PgoEdge sums: LM stops on a relative cost change near f32's
-            // summation noise, so a different order stops it elsewhere in a flat valley.
-            None => {
-                for value in residual {
-                    *cost += value * value;
-                }
-            }
-            Some(scale) => {
-                let squared = residual.iter().map(|v| v * v).sum::<f32>();
-                *cost += CauchyKernel.rho(f64::from(squared), cauchy_c_sq(scale)) as f32;
-            }
-        }
-        if !cost.is_finite() {
-            return Err(SparsePgoError::InvalidInput(
-                "pose-graph cost must be finite".into(),
-            ));
-        }
-        Ok(())
+        let squared = squared_norm(residual);
+        *cost += match self.cauchy_scale {
+            None => squared,
+            Some(scale) => CauchyKernel.rho(squared, cauchy_c_sq(scale)),
+        };
+        finite_cost(*cost)
     }
+
+    // Cauchy's `rho' <= 1`, so the squared norm's bound also bounds a robust term.
+    fn cost_rounding(
+        &self,
+        residual: &[f32; RESIDUAL_DIM],
+        raw_rounding: &[f64; RESIDUAL_DIM],
+    ) -> f64 {
+        let whitened_rounding = std::array::from_fn(|row| {
+            (0..RESIDUAL_DIM)
+                .map(|col| f64::from(self.sqrt_information[row][col].abs()) * raw_rounding[col])
+                .sum()
+        });
+        squared_norm_rounding(residual, &whitened_rounding)
+    }
+
+    fn information_edge(&self) -> InformationEdge {
+        *self
+    }
+}
+
+/// `|r|^2` in f64, where each f32 square is exact.
+fn squared_norm(residual: &[f32; RESIDUAL_DIM]) -> f64 {
+    residual
+        .iter()
+        .map(|&value| f64::from(value) * f64::from(value))
+        .sum()
+}
+
+/// Bound on the change of `|r|^2` when each component of `r` moves by up to `rounding`.
+fn squared_norm_rounding(residual: &[f32; RESIDUAL_DIM], rounding: &[f64; RESIDUAL_DIM]) -> f64 {
+    residual
+        .iter()
+        .zip(rounding)
+        .map(|(&value, &error)| (2.0 * f64::from(value).abs() + error) * error)
+        .sum()
+}
+
+fn finite_cost(cost: f64) -> Result<(), SparsePgoError> {
+    if !cost.is_finite() {
+        return Err(SparsePgoError::InvalidInput(
+            "pose-graph cost must be finite".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// `c^2` in f64, as [`CauchyKernel`] takes it.

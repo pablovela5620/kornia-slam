@@ -43,5 +43,10 @@ name = "vio"
 harness = false
 required-features = ["bench"]
 
+[[bench]]
+name = "pgo"
+harness = false
+required-features = ["bench"]
+
 [package.metadata.docs.rs]
 features = ["serde"]

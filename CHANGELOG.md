@@ -10,6 +10,14 @@ written for users of the `kornia-slam` and `kornia-sensors` crates and the
 
 ## [Unreleased]
 
+**Loop-closure pose-graph solves stop at their optimum.** The sparse pose-graph solve sums its cost in f64,
+and a rejected step whose cost rise lies within the rounding of the f32 residuals now ends the solve as
+converged, instead of raising the damping trial after trial until the step tolerance or `max_iterations`.
+`PgoConfig::default().cost_tolerance` is now `1e-5` (was `1e-6`, finer than the f32 residuals resolve). Solves
+need fewer trials and reach the iteration cap less often; the optimum is the same to within the f32 residuals'
+resolution. `KORNIA_PGO_DUMP=<dir>` writes the graph and result of every pose-graph solve to `<dir>`, for an
+offline replay.
+
 **Offline global VI-BA for whole recordings.** `offline-ba` refines a session written by the new
 `session-build` subcommand (tracks plus seed poses), and `densify` puts a pose on every tracker frame from
 the refined keyframes. New opt-in `offline_ba` knobs: gain-ratio damping, a conditioning gate, `fix_poses`,

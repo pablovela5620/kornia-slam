@@ -11,6 +11,8 @@ use super::{
 pub(crate) trait PoseManifold<const DOF: usize> {
     /// The pose moved by `delta` in this manifold's tangent space.
     fn retract(&self, pose: &Pose3d, delta: &[f32; DOF]) -> Result<Pose3d, SparsePgoError>;
+    /// The manifold as `KORNIA_PGO_DUMP` names it.
+    fn dump_name(&self) -> String;
 }
 
 /// Full 6-DoF: a right perturbation of the world-to-camera pose.
@@ -20,6 +22,10 @@ impl PoseManifold<6> for Se3Manifold {
     fn retract(&self, pose: &Pose3d, delta: &[f32; 6]) -> Result<Pose3d, SparsePgoError> {
         validate_delta(delta)?;
         se3_to_pose(&pose_to_se3(pose)?.retract(delta))
+    }
+
+    fn dump_name(&self) -> String {
+        "se3".into()
     }
 }
 
@@ -51,5 +57,10 @@ impl PoseManifold<4> for GravityManifold {
         let retracted = Pose3d::new(rotation, -(rotation * center));
         validate_pose(&retracted)?;
         Ok(retracted)
+    }
+
+    fn dump_name(&self) -> String {
+        let axis = self.gravity_axis;
+        format!("gravity {} {} {}", axis.x, axis.y, axis.z)
     }
 }

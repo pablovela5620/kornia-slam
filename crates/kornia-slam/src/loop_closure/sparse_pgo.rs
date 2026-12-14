@@ -14,6 +14,9 @@ use crate::pose_conversion::{
     pose_to_se3 as convert_pose_to_se3, se3_to_pose as convert_se3_to_pose,
 };
 
+#[cfg(any(test, feature = "bench"))]
+pub mod bench;
+mod dump;
 mod edge;
 mod manifold;
 
@@ -282,21 +285,27 @@ pub(crate) fn sparse_pose_graph_optimize<const DOF: usize, E: PoseGraphEdge>(
     manifold: &impl PoseManifold<DOF>,
 ) -> Result<SparsePgoResult, SparsePgoError> {
     #[cfg(test)]
-    {
-        let mut test_hooks = SparsePgoTestHooks::default();
-        sparse_pose_graph_optimize_impl(
-            poses,
-            edges,
-            fixed_pose_indices,
-            params,
-            manifold,
-            &mut test_hooks,
-        )
-    }
+    let result = sparse_pose_graph_optimize_impl(
+        poses,
+        edges,
+        fixed_pose_indices,
+        params,
+        manifold,
+        &mut SparsePgoTestHooks::default(),
+    );
     #[cfg(not(test))]
-    {
-        sparse_pose_graph_optimize_impl(poses, edges, fixed_pose_indices, params, manifold)
+    let result =
+        sparse_pose_graph_optimize_impl(poses, edges, fixed_pose_indices, params, manifold);
+    if let Some(dir) = dump::dump_dir() {
+        let text = dump::format_dump(poses, edges, fixed_pose_indices, params, manifold, &result);
+        if let Err(error) = dump::write_dump(dir, &text) {
+            debug_eprintln!(
+                "[loop-closure] PGO dump to {} failed: {error}",
+                dir.display()
+            );
+        }
     }
+    result
 }
 
 #[cfg(test)]
@@ -316,6 +325,9 @@ struct SparsePgoTestIteration {
     damping: f32,
     accepted: bool,
     numerical_failure: bool,
+    cost_before: f64,
+    cost: f64,
+    rounding: f64,
 }
 
 #[cfg(test)]
@@ -348,8 +360,7 @@ fn sparse_pose_graph_optimize_impl<const DOF: usize, E: PoseGraphEdge>(
     let pose_to_block = validate_optimizer_inputs(poses, edges, fixed_pose_indices, params)?;
 
     let mut accepted_poses = poses.to_vec();
-    let mut current_cost =
-        active_total_squared_residual_cost(&accepted_poses, edges, &pose_to_block)?;
+    let mut current_cost = active_graph_cost(&accepted_poses, edges, &pose_to_block)?;
     let mut damping = params.initial_lambda;
     // One iteration is one evaluated trial. Retrying a failed linear solve
     // changes damping but does not consume the nonlinear iteration budget.
@@ -413,31 +424,44 @@ fn sparse_pose_graph_optimize_impl<const DOF: usize, E: PoseGraphEdge>(
                 });
             }
 
-            match evaluate_trial(
+            let outcome = evaluate_trial(
                 &accepted_poses,
                 edges,
                 &pose_to_block,
                 manifold,
                 &step,
-                current_cost,
-            )? {
+                &current_cost,
+            )?;
+            iterations += 1;
+            let next_damping = match outcome {
+                TrialOutcome::Accepted { .. } => decreased_damping(damping),
+                _ => increased_damping(damping),
+            };
+            #[cfg(test)]
+            test_hooks.iterations.push(SparsePgoTestIteration {
+                damping: next_damping,
+                accepted: matches!(outcome, TrialOutcome::Accepted { .. }),
+                numerical_failure: matches!(outcome, TrialOutcome::NumericalFailure),
+                cost_before: current_cost.value,
+                cost: match &outcome {
+                    TrialOutcome::Accepted { cost, .. } | TrialOutcome::CostRejected { cost } => {
+                        cost.value
+                    }
+                    TrialOutcome::NumericalFailure => f64::NAN,
+                },
+                rounding: current_cost.rounding,
+            });
+            match outcome {
                 TrialOutcome::Accepted { poses, cost } => {
-                    let relative_cost_change = if current_cost > 0.0 {
-                        (current_cost - cost) / current_cost
+                    let relative_cost_change = if current_cost.value > 0.0 {
+                        (current_cost.value - cost.value) / current_cost.value
                     } else {
-                        current_cost - cost
+                        current_cost.value - cost.value
                     };
                     accepted_poses = poses;
                     current_cost = cost;
-                    damping = decreased_damping(damping);
-                    iterations += 1;
-                    #[cfg(test)]
-                    test_hooks.iterations.push(SparsePgoTestIteration {
-                        damping,
-                        accepted: true,
-                        numerical_failure: false,
-                    });
-                    if relative_cost_change < params.cost_tolerance {
+                    damping = next_damping;
+                    if relative_cost_change < f64::from(params.cost_tolerance) {
                         return Ok(SparsePgoResult {
                             poses: accepted_poses,
                             iterations,
@@ -446,15 +470,19 @@ fn sparse_pose_graph_optimize_impl<const DOF: usize, E: PoseGraphEdge>(
                     }
                     break;
                 }
-                _rejection @ (TrialOutcome::CostRejected | TrialOutcome::NumericalFailure) => {
-                    iterations += 1;
-                    damping = increased_damping(damping);
-                    #[cfg(test)]
-                    test_hooks.iterations.push(SparsePgoTestIteration {
-                        damping,
-                        accepted: false,
-                        numerical_failure: matches!(_rejection, TrialOutcome::NumericalFailure),
+                // A rise the cost cannot resolve means the solve sits at its optimum: more damping
+                // would only shrink the step to the step-size tolerance, a trial at a time.
+                TrialOutcome::CostRejected { cost }
+                    if cost.indistinguishable_from(&current_cost, params.cost_tolerance) =>
+                {
+                    return Ok(SparsePgoResult {
+                        poses: accepted_poses,
+                        iterations,
+                        converged: true,
                     });
+                }
+                TrialOutcome::CostRejected { .. } | TrialOutcome::NumericalFailure => {
+                    damping = next_damping;
                     if damping > LAMBDA_MAX || iterations >= params.max_iterations {
                         return Ok(SparsePgoResult {
                             poses: accepted_poses,
@@ -468,9 +496,30 @@ fn sparse_pose_graph_optimize_impl<const DOF: usize, E: PoseGraphEdge>(
     }
 }
 
+/// A graph cost `sum rho(|r|^2)` summed in f64, and the scale of its rounding error. The f32
+/// residuals cancel the poses' translations in `T_b T_a^-1`, so near the optimum their rounding,
+/// not the f32 sum, bounds how small a cost change the solver can see.
+#[derive(Debug, Clone, Copy)]
+struct GraphCost {
+    value: f64,
+    /// Root sum of squares of each edge's first-order rounding bound: the edges round
+    /// independently, so their worst cases do not add up.
+    rounding: f64,
+}
+
+impl GraphCost {
+    /// Whether `self` differs from `other` by at most `relative_tolerance` of `other`, or by no
+    /// more than the two costs' rounding.
+    fn indistinguishable_from(&self, other: &GraphCost, relative_tolerance: f32) -> bool {
+        let change = (self.value - other.value).abs();
+        change <= f64::from(relative_tolerance) * other.value
+            || change <= self.rounding + other.rounding
+    }
+}
+
 enum TrialOutcome {
-    Accepted { poses: Vec<Pose3d>, cost: f32 },
-    CostRejected,
+    Accepted { poses: Vec<Pose3d>, cost: GraphCost },
+    CostRejected { cost: GraphCost },
     NumericalFailure,
 }
 
@@ -480,7 +529,7 @@ fn evaluate_trial<const DOF: usize, E: PoseGraphEdge>(
     pose_to_block: &[Option<usize>],
     manifold: &impl PoseManifold<DOF>,
     step: &[f32],
-    current_cost: f32,
+    current_cost: &GraphCost,
 ) -> Result<TrialOutcome, SparsePgoError> {
     if pose_to_block.len() != poses.len() {
         return Err(SparsePgoError::InvalidInput(
@@ -493,7 +542,7 @@ fn evaluate_trial<const DOF: usize, E: PoseGraphEdge>(
             "sparse LM step has an invalid dimension".into(),
         ));
     }
-    if !current_cost.is_finite() {
+    if !current_cost.value.is_finite() {
         return Err(SparsePgoError::InvalidInput(
             "pose-graph cost must be finite".into(),
         ));
@@ -514,17 +563,17 @@ fn evaluate_trial<const DOF: usize, E: PoseGraphEdge>(
             trial_poses[pose_index] = trial_pose;
         }
     }
-    let trial_cost = match active_total_squared_residual_cost(&trial_poses, edges, pose_to_block) {
+    let trial_cost = match active_graph_cost(&trial_poses, edges, pose_to_block) {
         Ok(cost) => cost,
         Err(_) => return Ok(TrialOutcome::NumericalFailure),
     };
-    if trial_cost < current_cost {
+    if trial_cost.value < current_cost.value {
         Ok(TrialOutcome::Accepted {
             poses: trial_poses,
             cost: trial_cost,
         })
     } else {
-        Ok(TrialOutcome::CostRejected)
+        Ok(TrialOutcome::CostRejected { cost: trial_cost })
     }
 }
 
@@ -631,32 +680,40 @@ fn validate_pose_graph<E: PoseGraphEdge>(
     Ok(pose_to_block)
 }
 
-fn active_total_squared_residual_cost<E: PoseGraphEdge>(
+fn active_graph_cost<E: PoseGraphEdge>(
     poses: &[Pose3d],
     edges: &[E],
     pose_to_block: &[Option<usize>],
-) -> Result<f32, SparsePgoError> {
+) -> Result<GraphCost, SparsePgoError> {
     if pose_to_block.len() != poses.len() {
         return Err(SparsePgoError::InvalidInput(
             "pose-to-block map has an invalid dimension".into(),
         ));
     }
-    let mut cost = 0.0f32;
+    let mut value = 0.0f64;
+    let mut squared_rounding = 0.0f64;
     for edge in edges {
+        let (pose_a, pose_b) = (&poses[edge.pose_a()], &poses[edge.pose_b()]);
         if pose_to_block[edge.pose_a()].is_some() || pose_to_block[edge.pose_b()].is_some() {
-            accumulate_edge_squared_cost(poses, edge, &mut cost)?;
+            let residual = edge.residual(pose_a, pose_b)?;
+            edge.accumulate_cost(&residual, &mut value)?;
+            let rounding = edge.cost_rounding(&residual, &residual_rounding(pose_a, pose_b));
+            squared_rounding += rounding * rounding;
         }
     }
-    Ok(cost)
+    Ok(GraphCost {
+        value,
+        rounding: squared_rounding.sqrt(),
+    })
 }
 
-fn accumulate_edge_squared_cost<E: PoseGraphEdge>(
-    poses: &[Pose3d],
-    edge: &E,
-    cost: &mut f32,
-) -> Result<(), SparsePgoError> {
-    let residual = edge.residual(&poses[edge.pose_a()], &poses[edge.pose_b()])?;
-    edge.accumulate_cost(&residual, cost)
+/// First-order bound on the absolute rounding of the f32 relative-pose residual (translation,
+/// rotation) before whitening: one ulp of the translations that cancel, one of a rotation.
+fn residual_rounding(pose_a: &Pose3d, pose_b: &Pose3d) -> [f64; RESIDUAL_DIM] {
+    let epsilon = f64::from(f32::EPSILON);
+    let mut rounding = [epsilon; RESIDUAL_DIM];
+    rounding[..3].fill(epsilon * (1.0 + pose_a.translation.length() + pose_b.translation.length()));
+    rounding
 }
 
 fn finite_l2_norm(values: &[f32], name: &str) -> Result<f64, SparsePgoError> {
@@ -1673,7 +1730,7 @@ mod tests {
     fn invalid_numerical_trial_increases_damping_without_mutating_poses() {
         let (poses, edges) = drifting_loop_graph();
         let mut forced_step = vec![0.0; 18];
-        forced_step[0] = f32::MAX;
+        forced_step[3] = f32::MAX;
         let mut hooks = SparsePgoTestHooks {
             forced_step: Some(forced_step),
             ..SparsePgoTestHooks::default()
@@ -1810,6 +1867,11 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod convergence_tests;
+#[cfg(test)]
+mod replay_tests;
 
 #[cfg(test)]
 mod information_tests {
@@ -1986,7 +2048,7 @@ mod information_tests {
                 let mut cost = 0.0;
                 loop_edge.accumulate_cost(&residual, &mut cost).unwrap();
                 let old_cost = c2 * (squared / c2).ln_1p();
-                assert!(ulps(cost, old_cost) <= 4, "{scale} {squared}");
+                assert!(ulps(cost as f32, old_cost) <= 4, "{scale} {squared}");
             }
         }
     }

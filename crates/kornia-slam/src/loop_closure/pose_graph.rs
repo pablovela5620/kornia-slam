@@ -7,6 +7,8 @@ use thiserror::Error;
 pub struct PgoConfig {
     pub loop_edge_weight: f32,
     pub max_iterations: usize,
+    /// Stop once an accepted step lowers the cost by less than this fraction. The residuals are
+    /// f32, so a fraction much below `1e-5` is lost in their rounding near the optimum.
     pub cost_tolerance: f32,
     pub gradient_tolerance: f32,
     pub initial_lambda: f32,
@@ -17,7 +19,7 @@ impl Default for PgoConfig {
         Self {
             loop_edge_weight: 0.5,
             max_iterations: 30,
-            cost_tolerance: 1e-6,
+            cost_tolerance: 1e-5,
             gradient_tolerance: 1e-6,
             initial_lambda: 1e-3,
         }
@@ -57,8 +59,8 @@ pub(super) fn unusable_reason(
     gravity_error_rad: Option<f64>,
 ) -> Option<String> {
     let mut reasons = Vec::new();
-    // The f32 solve reaches its optimum in a few iterations, then trades about 1e-5 relative cost
-    // noise against the 1e-6 stop rule until the cap; such a stop is not divergence.
+    // A solve can still reach the cap while its cost falls, for example on a slow mode of the f32
+    // solve; such a stop is not divergence.
     let capped_improved =
         iterations >= max_iterations && cost_after < cost_before && loop_after < loop_before;
     if !converged && !capped_improved {

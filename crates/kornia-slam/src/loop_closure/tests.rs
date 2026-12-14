@@ -860,10 +860,10 @@ fn pose_graph_output_matches_its_golden_fingerprint() {
         gravity_world: gravity,
     }));
     // The default solver's output bits: any change in its arithmetic order fails here.
-    assert_eq!((se3.iterations, se3.usable), (9, true));
+    assert_eq!((se3.iterations, se3.usable), (8, true));
     assert_eq!((inertial.iterations, inertial.usable), (6, true));
-    assert_eq!(pgo_result_fingerprint(&se3), 0xc41d_4b73_a9e1_94a0);
-    assert_eq!(pgo_result_fingerprint(&inertial), 0xd892_637a_5121_1385);
+    assert_eq!(pgo_result_fingerprint(&se3), 0xba51_315a_baa7_336b);
+    assert_eq!(pgo_result_fingerprint(&inertial), 0xa771_b856_1a58_17db);
     for result in [&se3, &inertial] {
         let moved = result
             .original_poses

@@ -43,5 +43,8 @@ use pose_graph::max_gravity_alignment_error;
 #[cfg(test)]
 use verification::verification_input;
 
+#[cfg(feature = "bench")]
+#[doc(hidden)]
+pub use sparse_pgo::bench;
 #[cfg(test)]
 mod tests;
