@@ -170,7 +170,10 @@ fn lap_graph_stops_at_its_optimum_without_trials_at_the_rounding_floor() {
         // The base solver spends most of its trials rejected at the floor; a margin of one
         // rejected trial covers platform rounding.
         assert!(rejected <= 2, "{rejected} rejected trials");
-        assert!(gap < 1e-2, "{gap} m from the Gauss-Newton optimum");
+        // Scalar weights on SE(3) leave a weak mode: Gauss-Newton itself still moves several mm
+        // after step 20, and its bits differ by platform, so allow 2 cm here and check the error
+        // to truth tightly.
+        assert!(gap < 2e-2, "{gap} m from the Gauss-Newton optimum");
         assert!((error - reference_error).abs() < 3e-3);
     }
 }
