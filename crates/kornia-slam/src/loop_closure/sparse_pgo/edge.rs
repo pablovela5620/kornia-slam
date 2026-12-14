@@ -44,8 +44,8 @@ pub(crate) mod sealed {
             residual: &[f32; RESIDUAL_DIM],
             cost: &mut f64,
         ) -> Result<(), SparsePgoError>;
-        /// First-order bound on the cost term's rounding when the unwhitened residual rounds by
-        /// up to `raw_rounding` per component.
+        /// First-order estimate of the cost term's rounding when the unwhitened residual rounds
+        /// by `raw_rounding` per component.
         fn cost_rounding(
             &self,
             residual: &[f32; RESIDUAL_DIM],
@@ -195,7 +195,7 @@ impl sealed::EdgeTerm for InformationEdge {
         finite_cost(*cost)
     }
 
-    // Cauchy's `rho' <= 1`, so the squared norm's bound also bounds a robust term.
+    // Cauchy's `rho' <= 1`, so the squared norm's estimate also covers a robust term.
     fn cost_rounding(
         &self,
         residual: &[f32; RESIDUAL_DIM],
@@ -222,7 +222,7 @@ fn squared_norm(residual: &[f32; RESIDUAL_DIM]) -> f64 {
         .sum()
 }
 
-/// Bound on the change of `|r|^2` when each component of `r` moves by up to `rounding`.
+/// Largest change of `|r|^2` when each component of `r` moves by up to `rounding`.
 fn squared_norm_rounding(residual: &[f32; RESIDUAL_DIM], rounding: &[f64; RESIDUAL_DIM]) -> f64 {
     residual
         .iter()

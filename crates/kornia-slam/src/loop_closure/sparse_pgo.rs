@@ -327,7 +327,8 @@ struct SparsePgoTestIteration {
     numerical_failure: bool,
     cost_before: f64,
     cost: f64,
-    rounding: f64,
+    /// The trial's and the current cost's rounding together: the band the stop test uses.
+    rounding_band: f64,
 }
 
 #[cfg(test)]
@@ -449,19 +450,22 @@ fn sparse_pose_graph_optimize_impl<const DOF: usize, E: PoseGraphEdge>(
                     }
                     TrialOutcome::NumericalFailure => f64::NAN,
                 },
-                rounding: current_cost.rounding,
+                rounding_band: match &outcome {
+                    TrialOutcome::Accepted { cost, .. } | TrialOutcome::CostRejected { cost } => {
+                        cost.rounding + current_cost.rounding
+                    }
+                    TrialOutcome::NumericalFailure => f64::NAN,
+                },
             });
             match outcome {
                 TrialOutcome::Accepted { poses, cost } => {
-                    let relative_cost_change = if current_cost.value > 0.0 {
-                        (current_cost.value - cost.value) / current_cost.value
-                    } else {
-                        current_cost.value - cost.value
-                    };
+                    // A decrease the cost cannot resolve is no evidence of progress either.
+                    let converged =
+                        cost.indistinguishable_from(&current_cost, params.cost_tolerance);
                     accepted_poses = poses;
                     current_cost = cost;
                     damping = next_damping;
-                    if relative_cost_change < f64::from(params.cost_tolerance) {
+                    if converged {
                         return Ok(SparsePgoResult {
                             poses: accepted_poses,
                             iterations,
@@ -498,11 +502,11 @@ fn sparse_pose_graph_optimize_impl<const DOF: usize, E: PoseGraphEdge>(
 
 /// A graph cost `sum rho(|r|^2)` summed in f64, and the scale of its rounding error. The f32
 /// residuals cancel the poses' translations in `T_b T_a^-1`, so near the optimum their rounding,
-/// not the f32 sum, bounds how small a cost change the solver can see.
+/// not the f32 sum, limits how small a cost change the solver can see.
 #[derive(Debug, Clone, Copy)]
 struct GraphCost {
     value: f64,
-    /// Root sum of squares of each edge's first-order rounding bound: the edges round
+    /// Root sum of squares of each edge's first-order rounding estimate: the edges round
     /// independently, so their worst cases do not add up.
     rounding: f64,
 }
@@ -707,7 +711,7 @@ fn active_graph_cost<E: PoseGraphEdge>(
     })
 }
 
-/// First-order bound on the absolute rounding of the f32 relative-pose residual (translation,
+/// First-order estimate of the absolute rounding of the f32 relative-pose residual (translation,
 /// rotation) before whitening: one ulp of the translations that cancel, one of a rotation.
 fn residual_rounding(pose_a: &Pose3d, pose_b: &Pose3d) -> [f64; RESIDUAL_DIM] {
     let epsilon = f64::from(f32::EPSILON);
